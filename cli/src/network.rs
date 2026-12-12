@@ -390,4 +390,41 @@ mod tests {
             .unwrap_err()
             .contains("private account"));
     }
+
+    #[test]
+    fn loads_named_profile_aliases_and_object_program_entries() {
+        let t1 = load_profile("testnet").unwrap();
+        let t2 = load_profile("lez-testnet").unwrap();
+        assert_eq!(t1.rpc, "https://testnet.lez.logos.co");
+        assert_eq!(t1.rpc, t2.rpc);
+        assert_eq!(t1.zone_id, t2.zone_id);
+        assert_eq!(
+            t1.token_program.map(|id| id.to_string()),
+            Some("FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y".to_owned())
+        );
+
+        let local = load_profile("local").unwrap();
+        assert_eq!(local.rpc, "http://127.0.0.1:3230");
+
+        assert!(load_profile("").is_err());
+        assert!(load_profile("/nonexistent/wlez-profile.json").is_err());
+
+        // Object-shaped program entries (`{"id": "..."}`) and alias keys (`wlez`, `token_program`).
+        let wlez_id = AccountId::new([0x77; 32]);
+        let token_id = AccountId::new([0x88; 32]);
+        let obj_json = format!(
+            r#"{{
+                "name": "obj-net",
+                "lez_version": "0.4.1",
+                "rpc": "http://127.0.0.1:5555",
+                "programs": {{
+                    "wlez": {{ "id": "{wlez_id}" }},
+                    "token_program": {{ "id": "{token_id}" }}
+                }}
+            }}"#
+        );
+        let parsed = parse_profile(&obj_json, "obj-net").unwrap();
+        assert_eq!(parsed.wlez_program, Some(wlez_id));
+        assert_eq!(parsed.token_program, Some(token_id));
+    }
 }

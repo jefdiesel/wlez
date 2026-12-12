@@ -1234,4 +1234,226 @@ mod tests {
         let err = run(&cli).unwrap_err();
         assert!(err.contains("--wallet-home"), "{err}");
     }
+
+    #[test]
+    fn parses_all_subcommands_and_rejects_missing_required_args() {
+        // create-token defaults token name to "wLEZ"
+        let ct = parse_isolated(&["wlez", "--network", "testnet", "create-token"]);
+        match ct.command {
+            Command::CreateToken {
+                token_program,
+                name,
+            } => {
+                assert!(token_program.is_none());
+                assert_eq!(name, DEFAULT_TOKEN_NAME);
+            }
+            other => panic!("expected CreateToken, got {other:?}"),
+        }
+
+        // status with optional --account and --json
+        let st = parse_isolated(&[
+            "wlez",
+            "--network",
+            "testnet",
+            "--json",
+            "status",
+            "--account",
+            &ALICE.to_string(),
+        ]);
+        assert!(st.json);
+        match st.command {
+            Command::Status { account } => assert_eq!(account.as_deref(), Some(ALICE.to_string().as_str())),
+            other => panic!("expected Status, got {other:?}"),
+        }
+
+        // pdas subcommand
+        let pdas = parse_isolated(&["wlez", "--program", &PROG.to_string(), "--json", "pdas"]);
+        assert!(matches!(pdas.command, Command::Pdas));
+
+        // image-id with multiple paths
+        let img = parse_isolated(&["wlez", "image-id", "a.bin", "b.bin"]);
+        match img.command {
+            Command::ImageId { elfs } => {
+                assert_eq!(elfs, vec![PathBuf::from("a.bin"), PathBuf::from("b.bin")]);
+            }
+            other => panic!("expected ImageId, got {other:?}"),
+        }
+
+        // wallet passthrough preserves hyphenated flags
+        let w = parse_isolated(&[
+            "wlez",
+            "--network",
+            "local",
+            "--wallet-home",
+            "/tmp/w",
+            "wallet",
+            "account",
+            "get",
+            "--account-id",
+            &format!("Public/{ALICE}"),
+            "--keys",
+        ]);
+        match w.command {
+            Command::Wallet { args } => {
+                assert_eq!(
+                    args,
+                    vec![
+                        "account",
+                        "get",
+                        "--account-id",
+                        &format!("Public/{ALICE}"),
+                        "--keys"
+                    ]
+                );
+            }
+            other => panic!("expected Wallet, got {other:?}"),
+        }
+
+        // Missing required args are rejected by clap.
+        assert!(Cli::try_parse_from(["wlez", "wrap", "100"]).is_err());
+        assert!(Cli::try_parse_from(["wlez", "wrap", "--from", &ALICE.to_string()]).is_err());
+        assert!(Cli::try_parse_from(["wlez", "unwrap", "100"]).is_err());
+        assert!(Cli::try_parse_from(["wlez", "image-id"]).is_err());
+    }
+
+    #[test]
+    fn testnet_profile_without_wlez_program_refuses_without_hardcoding() {
+        let cli = parse_isolated(&[
+            "wlez",
+            "--network",
+            "testnet",
+            "--dry-run",
+            "wrap",
+            "100",
+            "--from",
+            &ALICE.to_string(),
+        ]);
+        let err = run(&cli).unwrap_err();
+        assert!(
+            err.contains("programs.wlez_program is empty"),
+            "expected clear message when wlez_program is unset: {err}"
+        );
+    }
+
+    #[test]
+    fn dry_run_with_missing_wallet_dir_refuses_without_creating_files() {
+        let missing = std::env::temp_dir().join(format!(
+            "wlez-missing-wallet-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(!missing.exists());
+
+        let cli = parse_isolated(&[
+            "wlez",
+            "--network",
+            "local",
+            "--program",
+            &PROG.to_string(),
+            "--wallet-home",
+            missing.to_str().unwrap(),
+            "--dry-run",
+            "wrap",
+            "500",
+            "--from",
+            &ALICE.to_string(),
+            "--token-program",
+            &TOKEN.to_string(),
+        ]);
+        let err = run(&cli).unwrap_err();
+        assert!(err.contains("missing storage.json"), "{err}");
+        assert!(
+            !missing.exists(),
+            "dry-run must not create a missing wallet directory"
+        );
+    }
+
+    #[test]
+    fn dry_run_discovers_settings_via_read_only_rpc_and_never_broadcasts() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let methods_seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&methods_seen);
+
+        let settings_bytes = wlez_core::WlezState::Settings(wlez_core::Settings {
+            version: wlez_core::STATE_VERSION,
+            token_program: TOKEN,
+            definition: Pdas::derive(&PROG).definition,
+            name: "wLEZ".to_owned(),
+        })
+        .encode();
+        let resp_body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "nonce": 0,
+                "data": {
+                    "actor_states": {
+                        PROG.to_string(): settings_bytes,
+                    }
+                }
+            }
+        })
+        .to_string();
+
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut content_len = 0usize;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0u8; content_len];
+                let _ = reader.read_exact(&mut body);
+                if let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) {
+                    if let Some(m) = req.get("method").and_then(serde_json::Value::as_str) {
+                        seen_clone.lock().unwrap().push(m.to_owned());
+                    }
+                }
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(http.as_bytes());
+            }
+        });
+
+        let rpc_url = format!("http://{addr}");
+        let cli = parse_isolated(&[
+            "wlez",
+            "--rpc",
+            &rpc_url,
+            "--program",
+            &PROG.to_string(),
+            "--dry-run",
+            "--json",
+            "wrap",
+            "2500",
+            "--from",
+            &ALICE.to_string(),
+        ]);
+        let out = run(&cli).unwrap();
+        let _ = handle.join();
+
+        let val: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(val["dry_run"], true);
+        assert_eq!(val["sent"], false);
+        assert_eq!(val["plan"]["token_program_id"], TOKEN.to_string());
+        assert_eq!(val["plan"]["amount"], 2500);
+
+        let seen = methods_seen.lock().unwrap();
+        assert_eq!(*seen, vec!["getAccountView"]);
+    }
 }
