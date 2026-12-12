@@ -169,11 +169,8 @@ impl Chain {
     }
 
     fn wlez_supply(&self) -> u128 {
-        let state = self
-            .state
-            .get_account_by_id(self.pdas.definition)
-            .data
-            .actor_state(self.token_program);
+        let account = self.state.get_account_by_id(self.pdas.definition);
+        let state = account.data.actor_state(self.token_program);
         match TokenState::decode(state) {
             Some(TokenState::Definition(def)) => def.total_supply,
             other => panic!("expected wLEZ definition, got {other:?}"),
@@ -181,11 +178,8 @@ impl Chain {
     }
 
     fn token_balance(&self, id: AccountId) -> u128 {
-        let state = self
-            .state
-            .get_account_by_id(id)
-            .data
-            .actor_state(self.token_program);
+        let account = self.state.get_account_by_id(id);
+        let state = account.data.actor_state(self.token_program);
         match TokenState::decode(state) {
             Some(TokenState::Holding(h)) => h.balance,
             None => 0,
