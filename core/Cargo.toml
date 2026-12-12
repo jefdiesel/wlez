@@ -1,0 +1,15 @@
+[package]
+name = "wlez-core"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Core types, PDA derivations, validation rules, and events for wrapped LEZ (wLEZ)"
+
+[dependencies]
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1" }
+borsh = { version = "1", features = ["derive"] }
+risc0-zkvm = { version = "3.1.0", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }

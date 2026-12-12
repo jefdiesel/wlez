@@ -1,0 +1,36 @@
+[package]
+name = "wlez-e2e"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "End-to-end tests for wLEZ: real RISC-V guests on lee::V03State and standalone LEZ v0.4.1 sequencer runner"
+
+[features]
+default = []
+# In-process standalone LEZ v0.4.1 sequencer binary (wlez-local-chain).
+chain = ["dep:sequencer_service", "dep:serde_json", "dep:tokio"]
+# Real compiled RISC-V guest integration tests on lee::V03State.
+guests = ["dep:wlez-methods", "dep:lee"]
+
+[[bin]]
+name = "wlez-local-chain"
+required-features = ["chain"]
+
+[[test]]
+name = "wlez"
+path = "tests/wlez.rs"
+required-features = ["guests"]
+
+[dependencies]
+sequencer_service = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["standalone", "prove"], optional = true }
+serde_json = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"], optional = true }
+wlez-methods = { path = "../methods", optional = true }
+lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["test-utils"], optional = true }
+
+[dev-dependencies]
+wlez-core = { path = "../core" }
+token_core = { path = "../vendor/lez-programs-token/core" }
+borsh = { version = "1", features = ["derive"] }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "v0.4.1", features = ["host"] }
