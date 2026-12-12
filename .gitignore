@@ -1,2 +1,5 @@
 reference/lez-programs/target
 target
+__pycache__/
+*.pyc
+deploy/state/

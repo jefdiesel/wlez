@@ -1,0 +1,11 @@
+# Reproducible (Docker) guest build image IDs and ELF SHA-256 hashes for wLEZ.
+#
+# Populate on the build machine after running:
+#   RISC0_USE_DOCKER=1 cargo build --release -p wlez-methods
+#   wlez image-id <path/to/wlez_guest.bin>
+#   shasum -a 256 <path/to/wlez_guest.bin>
+#
+# `deploy/deploy-testnet.sh --send` refuses to broadcast until `wlez_image_id` is pinned here
+# and matches the ELF being deployed.
+wlez_image_id =
+wlez_elf_sha256 =
