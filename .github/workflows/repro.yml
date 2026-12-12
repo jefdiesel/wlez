@@ -1,0 +1,73 @@
+# Reproducible (Docker) builds of the wLEZ program guest, twice on two fresh runners, then a
+# compare job: both builds must give byte-identical ELFs. Anyone can rerun this on a commit and
+# compare the sha256 (and the image id, `wlez image-id <bin>`) with the deployed program.
+name: wLEZ reproducible guest
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Docker guest build ${{ matrix.build }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [a, b]
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+          rustc --version
+      - name: RISC Zero tools (rzup 0.5.0)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cargo install rzup --version 0.5.0 --locked
+          rzup install rust 1.97.0
+          rzup show
+      - name: Build both guests in Docker
+        run: |
+          start=$(date +%s)
+          RISC0_USE_DOCKER=1 cargo build --release --locked -p wlez-methods
+          echo "build took $(( $(date +%s) - start )) s"
+      - name: Collect the ELFs
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          for g in wlez_guest token_guest; do
+            bin=$(find target -name "$g.bin" -path '*docker*' | head -1)
+            test -n "$bin"
+            cp "$bin" "$RUNNER_TEMP/out/$g.bin"
+          done
+          cd "$RUNNER_TEMP/out" && sha256sum *.bin | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wlez-guests-${{ matrix.build }}
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+
+  compare:
+    name: Build a equals build b
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/builds
+      - name: Same ELF sha256
+        run: |
+          cd "$RUNNER_TEMP/builds"
+          cat wlez-guests-a/SHA256SUMS
+          diff -u wlez-guests-a/SHA256SUMS wlez-guests-b/SHA256SUMS

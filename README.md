@@ -11,7 +11,7 @@ Because Logos's AMM pairs two tokens of the token program (and cannot hold nativ
 - **`Unwrap(from_holding, to, amount)`:** Transfers `amount` genuine `wLEZ` from `from_holding` into `burn_holding_pda` (where the token program rejects any non-`wLEZ` token), synchronously burns `amount` from `burn_holding_pda` (reducing `total_supply` synchronously), and releases `amount` native LEZ from `vault_pda` to `to` via `native_token::custody_transfer` — all in one atomic transaction.
 - **Invariant:** `vault_pda` native LEZ balance `==` `wLEZ` `total_supply` after every wrap and unwrap.
 
-See [neon-job/DESIGN.md](neon-job/DESIGN.md) for the full actor-model design review with `file:line` references.
+See [docs/DESIGN.md](docs/DESIGN.md) for the full actor-model design review with `file:line` references.
 
 ## Workspace layout
 

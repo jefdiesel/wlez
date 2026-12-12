@@ -3,3 +3,8 @@ target
 __pycache__/
 *.pyc
 deploy/state/
+
+# internal job notes
+neon-job/
+reference/
+*.log
