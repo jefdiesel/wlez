@@ -566,6 +566,7 @@ mod tests {
 
     #[test]
     fn event_selectors_are_distinct_and_deterministic() {
+        use crate::event::WlezEvent as _;
         let s1 = event::selector(event::TokenCreated::NAME);
         let s2 = event::selector(event::Wrapped::NAME);
         let s3 = event::selector(event::Unwrapped::NAME);
