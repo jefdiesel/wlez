@@ -84,8 +84,8 @@ impl Chain {
             .iter()
             .map(|(signer, balance)| (signer.account_id(), Account::funded(*balance)))
             .collect();
-        // Admit the program header account so it can sign CreateToken.
-        public_accounts.push((wlez_program, Account::funded(0)));
+        // The program header account already exists (deployed above): adding it here as a plain
+        // account would replace the program, and CreateToken would fail with UnknownProgram.
 
         let state = deploy_at(&[
             (wlez_program, WLEZ_GUEST_ELF),
