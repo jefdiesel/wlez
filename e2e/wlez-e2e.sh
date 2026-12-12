@@ -1,39 +1,52 @@
 #!/usr/bin/env bash
-# End-to-end test for wrapped LEZ (wLEZ) against a fresh standalone LEZ v0.4.1 sequencer.
-# Modelled on reference/names-core/wallet-e2e.sh.
+# End-to-end test for wrapped LEZ (wLEZ) against a fresh standalone LEZ v0.4.1 sequencer,
+# using the `wlez` CLI directly (real WalletCore signing & sending, no submit-cmd hook).
+# Modelled on reference/names-core/wallet-e2e.sh and reference/vest/deploy/rehearse.sh.
 #
 # Never hard-codes any key: the funder is LEZ's published local-test genesis account fetched
 # at run time via tools/lez-test-key.sh. Never point this script at a public network.
 #
 # Required environment variables:
-#   SEQ_BIN         sequencer_service built with `--features standalone` at LEZ v0.4.1
-#   SEQ_CONFIG      LEZ v0.4.1 networks/local.json
-#   WALLET_BIN      LEZ v0.4.1 wallet CLI (e.g. `wallet` or `names wallet` wrapper)
-#   WLEZ_CLI        the `wlez` CLI (cargo build --release -p wlez-cli)
-#   WLEZ_ELF        wlez_guest.bin (from cargo build -p wlez-methods)
-#   TOKEN_ELF       token_guest.bin (from cargo build -p wlez-methods)
-#   WLEZ_SUBMIT_CMD command reading a `wlez` JSON TxPlan on stdin and submitting it to $RPC
-#   WORK            a new, empty directory for the chain state and throwaway wallets
+#   CHAIN_BIN or SEQ_BIN  either `wlez-local-chain` (cargo build --release -p wlez-e2e --features chain)
+#                         or LEZ v0.4.1 `sequencer_service` built with `--features standalone`
+#   SEQ_CONFIG            LEZ v0.4.1 lez/sequencer/service/networks/local.json (alias: LOCAL_JSON)
+#   WLEZ_CLI              the `wlez` CLI (cargo build --release -p wlez-cli)
+#   WLEZ_ELF              wlez_guest.bin (from cargo build -p wlez-methods)
+#   TOKEN_ELF             token_guest.bin (from cargo build -p wlez-methods)
+#   WORK                  a new, empty directory for chain state and throwaway wallets (or pass as $1)
 #
 # Optional environment variables:
-#   LEZ_REPO        local checkout of logos-execution-zone at v0.4.1 (used by lez-test-key.sh)
-#   RPC_PORT        loopback JSON-RPC port (default 3230)
-#   METRICS_PORT    loopback metrics port (default 9230)
+#   LEZ_REPO              local checkout of logos-execution-zone at v0.4.1 (used by lez-test-key.sh)
+#   RPC_PORT              loopback JSON-RPC port (default 3230)
+#   METRICS_PORT          loopback metrics port (default 9230)
+#   RISC0_DEV_MODE        dev-mode receipts for local chain (default 1)
 set -euo pipefail
+umask 077
 
 REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SEQ_CONFIG=${SEQ_CONFIG:-${LOCAL_JSON:-}}
+WORK=${WORK:-${1:-}}
 
-for v in SEQ_BIN SEQ_CONFIG WALLET_BIN WLEZ_CLI WLEZ_ELF TOKEN_ELF WLEZ_SUBMIT_CMD WORK; do
+if [ -z "${CHAIN_BIN:-}" ] && [ -z "${SEQ_BIN:-}" ]; then
+  echo "set CHAIN_BIN (wlez-local-chain) or SEQ_BIN (sequencer_service --features standalone)" >&2
+  exit 2
+fi
+for v in SEQ_CONFIG WLEZ_CLI WLEZ_ELF TOKEN_ELF WORK; do
   [ -n "${!v:-}" ] || { echo "set $v" >&2; exit 2; }
 done
-for f in "$SEQ_BIN" "$SEQ_CONFIG" "$WALLET_BIN" "$WLEZ_CLI" "$WLEZ_ELF" "$TOKEN_ELF"; do
+for f in "$SEQ_CONFIG" "$WLEZ_CLI" "$WLEZ_ELF" "$TOKEN_ELF"; do
   [ -f "$f" ] || { echo "no such file: $f" >&2; exit 2; }
 done
+[ -x "$WLEZ_CLI" ] || { echo "WLEZ_CLI is not executable: $WLEZ_CLI" >&2; exit 2; }
+if [ -n "${CHAIN_BIN:-}" ]; then
+  [ -x "$CHAIN_BIN" ] || { echo "CHAIN_BIN is not executable: $CHAIN_BIN" >&2; exit 2; }
+else
+  [ -x "$SEQ_BIN" ] || { echo "SEQ_BIN is not executable: $SEQ_BIN" >&2; exit 2; }
+fi
 
 RPC_PORT=${RPC_PORT:-3230}
 METRICS_PORT=${METRICS_PORT:-9230}
 RPC=http://127.0.0.1:$RPC_PORT
-SEGMENT=$((96 * 1024)) # program_loader_core::MAX_SEGMENT_DATA_LEN
 
 # Fetch LEZ's published local-test key at run time (never hard-coded).
 LOCAL_TEST_KEY=$(bash "$REPO_ROOT/tools/lez-test-key.sh" PRIVATE_KEY_PUB_ACC_A)
@@ -45,6 +58,7 @@ rpc() {
 say() { echo; echo "## $(date -u +%H:%M:%S) $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 id_of() { grep -oE "$1/[1-9A-HJ-NP-Za-km-z]{32,44}" | head -1 | cut -d/ -f2; }
+ikey_of() { grep -oE 'initial key [0-9a-f]{64,66}' | head -1 | awk '{print $3}'; }
 
 if rpc getLastBlockId >/dev/null 2>&1; then
   fail "something already answers on $RPC; this script only runs its own fresh chain"
@@ -58,7 +72,7 @@ WORK=$(cd "$WORK" && pwd)
 SEQ_PID=
 cleanup() {
   if [ -n "$SEQ_PID" ]; then
-    kill "$SEQ_PID" 2>/dev/null || true
+    kill -INT "$SEQ_PID" 2>/dev/null || kill "$SEQ_PID" 2>/dev/null || true
     wait "$SEQ_PID" 2>/dev/null || true
     echo "sequencer stopped"
   fi
@@ -67,57 +81,131 @@ trap cleanup EXIT
 
 say "1. boot fresh standalone LEZ v0.4.1 sequencer on $RPC"
 export RISC0_DEV_MODE=${RISC0_DEV_MODE:-1}
-"$SEQ_BIN" setup "$WORK/seq" --config "$SEQ_CONFIG" \
-  --funding-public-key 0101010101010101010101010101010101010101010101010101010101010100 \
-  --create-channel \
-  > "$WORK/seq-setup.log" 2>&1 || { cat "$WORK/seq-setup.log"; fail "sequencer setup"; }
+if [ -n "${CHAIN_BIN:-}" ]; then
+  RUST_LOG=warn "$CHAIN_BIN" "$WORK" "$RPC_PORT" "$SEQ_CONFIG" >> "$WORK/sequencer.log" 2>&1 < /dev/null &
+  SEQ_PID=$!
+else
+  "$SEQ_BIN" setup "$WORK/seq" --config "$SEQ_CONFIG" \
+    --funding-public-key 0101010101010101010101010101010101010101010101010101010101010100 \
+    --create-channel \
+    > "$WORK/seq-setup.log" 2>&1 || { cat "$WORK/seq-setup.log"; fail "sequencer setup"; }
+  RUST_LOG=warn "$SEQ_BIN" start "$WORK/seq" \
+    --rpc-listen-address "127.0.0.1:$RPC_PORT" \
+    --metrics-listen-address "127.0.0.1:$METRICS_PORT" \
+    >> "$WORK/sequencer.log" 2>&1 < /dev/null &
+  SEQ_PID=$!
+fi
 
-RUST_LOG=warn "$SEQ_BIN" start "$WORK/seq" \
-  --rpc-listen-address "127.0.0.1:$RPC_PORT" \
-  --metrics-listen-address "127.0.0.1:$METRICS_PORT" \
-  >> "$WORK/sequencer.log" 2>&1 < /dev/null &
-SEQ_PID=$!
 for _ in $(seq 1 60); do rpc getLastBlockId >/dev/null 2>&1 && break; sleep 2; done
 rpc getLastBlockId >/dev/null || { tail -40 "$WORK/sequencer.log"; fail "sequencer did not answer"; }
-echo "sequencer up (pid $SEQ_PID)"
+CHANNEL=$(rpc getChannelId | python3 -c 'import json,sys; v=json.load(sys.stdin)["result"]; print(bytes(v).hex() if isinstance(v,list) else str(v).removeprefix("0x").lower())')
+ZONE=$(rpc getZoneId | python3 -c 'import json,sys; v=json.load(sys.stdin)["result"]; print(bytes(v).hex() if isinstance(v,list) else str(v).removeprefix("0x").lower())')
+echo "sequencer up (pid $SEQ_PID, channel $CHANNEL, zone $ZONE)"
 
 export LEE_WALLET_PASSWORD=
-export WLEZ_RPC=$RPC
-MAIN=$WORK/wallet
-mkdir -p "$MAIN"
-cat > "$MAIN/wallet_config.json" <<EOF
-{
-  "gas_limit": 2000000,
-  "fee_headroom_blocks": 5,
-  "seq_block_poll_max_amount": 100,
-  "seq_poll_max_retries": 5,
-  "seq_poll_timeout": "12s",
-  "seq_tx_poll_max_blocks": 5,
-  "sequencer": { "sequencer_addr": "$RPC/" }
-}
-EOF
+DEPLOYER=$WORK/wallet-deployer
+ALICE_WALLET=$WORK/wallet-alice
+BOB_WALLET=$WORK/wallet-bob
 
-W() { LEE_WALLET_HOME_DIR=$MAIN "$WALLET_BIN" "$@"; }
-new_public() { W account new public | id_of Public; }
-transfer() {
-  W auth-transfer send --from "Public/$1" --to "Public/$2" --amount "$3" \
-    | grep -vE '^(Stored|Transaction data)' | cut -c1-200
+W_RAW() {
+  local w=$1; shift
+  "$WLEZ_CLI" --rpc "$RPC" --wallet-home "$w" --zone-id "$ZONE" "$@"
 }
+
+new_public_in() {
+  local w=$1 out id
+  out=$(W_RAW "$w" wallet account new public 2>&1)
+  id=$(printf '%s\n' "$out" | id_of Public)
+  [ -n "$id" ] || { printf '%s\n' "$out" >&2; fail "failed to create public account in $w"; }
+  echo "$id"
+}
+
+initial_key_in() {
+  local w=$1 acct=$2 out ik
+  out=$(W_RAW "$w" wallet account get --account-id "Public/$acct" --keys 2>&1)
+  ik=$(printf '%s\n' "$out" | ikey_of)
+  [ -n "$ik" ] || { printf '%s\n' "$out" >&2; fail "failed to read initial key for Public/$acct"; }
+  echo "$ik"
+}
+
 deploy_program() {
-  local elf=$1 size count header segs=() i
-  size=$(wc -c < "$elf" | tr -d ' ')
-  count=$(( (size + SEGMENT - 1) / SEGMENT ))
-  header=$(new_public)
-  for i in $(seq 1 "$count"); do segs+=("Public/$(new_public)"); done
-  echo "deploying $(basename "$elf") ($size bytes, $count segments) at $header" >&2
-  W program-loader deploy --elf "$elf" --header "Public/$header" --segments "${segs[@]}" --payer "Public/$F" \
-    | grep -vE '^(Stored|Transaction data)' | cut -c1-200 >&2
+  local elf=$1 img_line img count header segs=() i
+  img_line=$("$WLEZ_CLI" image-id "$elf") || fail "image-id failed for $elf"
+  read -r img count _ <<< "$img_line"
+  [ -n "$img" ] && [ -n "$count" ] || fail "unexpected image-id output: $img_line"
+  header=$(new_public_in "$DEPLOYER")
+  for i in $(seq 1 "$count"); do
+    segs+=("Public/$(new_public_in "$DEPLOYER")")
+  done
+  echo "deploying $(basename "$elf") (image $img, $count segments) at $header" >&2
+  W_RAW "$DEPLOYER" wallet program-loader deploy \
+    --elf "$elf" \
+    --header "Public/$header" \
+    --segments "${segs[@]}" \
+    --payer "Public/$F" \
+    2>&1 | grep -vE '^(Stored|Transaction data)' | cut -c1-200 >&2
   echo "$header"
 }
 
+say "2. create throwaway wallets (deployer, Alice, Bob) and fund from local-test genesis account"
+F=$(W_RAW "$DEPLOYER" wallet account import public --secret "$LOCAL_TEST_KEY" 2>&1 | id_of Public)
+unset LOCAL_TEST_KEY
+[ -n "$F" ] || fail "import of local-test account"
+
+ALICE=$(new_public_in "$ALICE_WALLET")
+ALICE_IK=$(initial_key_in "$ALICE_WALLET" "$ALICE")
+BOB=$(new_public_in "$BOB_WALLET")
+BOB_IK=$(initial_key_in "$BOB_WALLET" "$BOB")
+echo "F=$F  ALICE=$ALICE  BOB=$BOB"
+
+W_RAW "$DEPLOYER" wallet auth-transfer send --from "Public/$F" --to-initial-key "$ALICE_IK" --amount 50000000 \
+  2>&1 | grep -vE '^(Stored|Transaction data)' | cut -c1-200
+W_RAW "$DEPLOYER" wallet auth-transfer send --from "Public/$F" --to-initial-key "$BOB_IK" --amount 50000000 \
+  2>&1 | grep -vE '^(Stored|Transaction data)' | cut -c1-200
+
+say "3. deploy token_guest and wlez_guest through wlez wallet program-loader deploy"
+TOKEN_PROG=$(deploy_program "$TOKEN_ELF")
+WLEZ_PROG=$(deploy_program "$WLEZ_ELF")
+echo "TOKEN_PROG=$TOKEN_PROG  WLEZ_PROG=$WLEZ_PROG"
+
+# Fund the wLEZ header account so it can pay fees for the one-time CreateToken call.
+W_RAW "$DEPLOYER" wallet auth-transfer send --from "Public/$F" --to "Public/$WLEZ_PROG" --amount 10000000 \
+  2>&1 | grep -vE '^(Stored|Transaction data)' | cut -c1-200
+
+# Write a local network profile so every CLI call reads program IDs and zone_id from the profile.
+PROFILE=$WORK/local-profile.json
+python3 - "$PROFILE" "$RPC" "$CHANNEL" "$ZONE" "$WLEZ_PROG" "$TOKEN_PROG" <<'PY'
+import json, sys
+out, rpc, chan, zone, wlez, token = sys.argv[1:7]
+profile = {
+    "name": "local-e2e",
+    "lez_version": "0.4.1",
+    "native_decimals": 0,
+    "rpc": rpc,
+    "channel_id": chan,
+    "zone_id": zone,
+    "programs": {
+        "wlez_program": wlez,
+        "token": token,
+    },
+}
+with open(out, "w") as f:
+    json.dump(profile, f, indent=2)
+    f.write("\n")
+PY
+
+WLEZ_AS() {
+  local w=$1; shift
+  "$WLEZ_CLI" --network "$PROFILE" --wallet-home "$w" "$@"
+}
+
+VAULT_PDA=$("$WLEZ_CLI" --network "$PROFILE" pdas --json \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["vault_pda"])')
+[ -n "$VAULT_PDA" ] || fail "failed to derive vault_pda"
+
 check_status() {
   local expected_supply=$1 acct=${2:-} expected_wlez=${3:-}
-  local args=(--rpc "$RPC" --program "$WLEZ_PROG" status --json)
+  local args=(--network "$PROFILE" status --json)
   [ -n "$acct" ] && args+=(--account "$acct")
   "$WLEZ_CLI" "${args[@]}" > "$WORK/status.json"
   python3 - "$WORK/status.json" "$expected_supply" "$expected_wlez" <<'PY'
@@ -139,70 +227,113 @@ print(f"status OK: vault={d['vault_native_lez']} supply={d['wlez_total_supply']}
 PY
 }
 
-say "2. create throwaway accounts and fund from LEZ local-test genesis account"
-F=$(W account import public --secret "$LOCAL_TEST_KEY" | id_of Public)
-unset LOCAL_TEST_KEY
-[ -n "$F" ] || fail "import of local-test account"
-ALICE=$(new_public)
-BOB=$(new_public)
-echo "F=$F  ALICE=$ALICE  BOB=$BOB"
-transfer "$F" "$ALICE" 50000000
-transfer "$F" "$BOB" 50000000
+native_balance() {
+  "$WLEZ_CLI" --network "$PROFILE" status --account "$1" --json \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["account"]["native_lez"])'
+}
 
-say "3. deploy token_guest and wlez_guest through the program loader"
-TOKEN_PROG=$(deploy_program "$TOKEN_ELF")
-WLEZ_PROG=$(deploy_program "$WLEZ_ELF")
-export WLEZ_PROGRAM=$WLEZ_PROG
-export WLEZ_TOKEN_PROGRAM=$TOKEN_PROG
-echo "TOKEN_PROG=$TOKEN_PROG  WLEZ_PROG=$WLEZ_PROG"
+say "4. dry-run and create-token (write-once, total_supply = 0, mint_authority = definition_pda)"
+WLEZ_AS "$DEPLOYER" --dry-run --json create-token --name wLEZ > "$WORK/create-dry.json"
+python3 - "$WORK/create-dry.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["dry_run"] is True and d["sent"] is False, d
+assert d["plan"]["action"] == "create-token", d
+assert d["fee_estimate"] is not None, f"expected live fee estimate: {d}"
+assert d["fee_estimate"]["revert_reason"] is None, f"dry run reverted: {d}"
+print(f"create-token dry-run OK (fee_at_head={d['fee_estimate']['fee_at_head']})")
+PY
 
-# Fund the wLEZ header account so it can pay fees for the one-time CreateToken call.
-transfer "$F" "$WLEZ_PROG" 10000000
+# Verify dry-run left the program uninitialized on chain.
+"$WLEZ_CLI" --network "$PROFILE" status --json > "$WORK/status-pre.json"
+python3 - "$WORK/status-pre.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["initialized"] is False, f"dry-run mutated chain state: {d}"
+PY
 
-say "4. create-token (write-once, total_supply = 0, mint_authority = definition_pda)"
-"$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" create-token --token-program "$TOKEN_PROG" --name wLEZ
+WLEZ_AS "$DEPLOYER" --yes create-token --name wLEZ
 check_status 0
 
 say "5. two users (Alice and Bob) wrap and unwrap in turns; invariant checked after every step"
-"$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" wrap 4000000 --from "$ALICE"
+# Verify wrap --dry-run simulates cleanly and touches nothing on chain.
+WLEZ_AS "$ALICE_WALLET" --dry-run --json wrap 4000000 --from "$ALICE" > "$WORK/wrap-dry.json"
+python3 - "$WORK/wrap-dry.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["dry_run"] is True and d["sent"] is False, d
+assert d["plan"]["action"] == "wrap" and d["plan"]["amount"] == 4000000, d
+assert d["fee_estimate"] is not None and d["fee_estimate"]["revert_reason"] is None, d
+print(f"wrap dry-run OK (fee_at_head={d['fee_estimate']['fee_at_head']})")
+PY
+check_status 0 "$ALICE" 0
+
+# Non-interactive write without --yes must refuse and touch nothing.
+if WLEZ_AS "$ALICE_WALLET" wrap 4000000 --from "$ALICE" </dev/null >"$WORK/no-yes.log" 2>&1; then
+  fail "non-interactive wrap without --yes was accepted"
+fi
+check_status 0 "$ALICE" 0
+
+WLEZ_AS "$ALICE_WALLET" --yes wrap 4000000 --from "$ALICE"
 check_status 4000000 "$ALICE" 4000000
 
-"$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" wrap 7500000 --from "$BOB"
+WLEZ_AS "$BOB_WALLET" --yes wrap 7500000 --from "$BOB"
 check_status 11500000 "$BOB" 7500000
 
-"$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" unwrap 1500000 --from "$ALICE"
+WLEZ_AS "$ALICE_WALLET" --yes unwrap 1500000 --from "$ALICE"
 check_status 10000000 "$ALICE" 2500000
 
-"$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" unwrap 3000000 --from "$BOB" --to "$ALICE"
+ALICE_NATIVE_BEFORE=$(native_balance "$ALICE")
+WLEZ_AS "$BOB_WALLET" --yes unwrap 3000000 --from "$BOB" --to "$ALICE"
 check_status 7000000 "$BOB" 4500000
+ALICE_NATIVE_AFTER=$(native_balance "$ALICE")
+[ "$ALICE_NATIVE_AFTER" -eq $((ALICE_NATIVE_BEFORE + 3000000)) ] \
+  || fail "Alice native LEZ did not increase by 3000000 ($ALICE_NATIVE_BEFORE -> $ALICE_NATIVE_AFTER)"
+echo "unwrap to third party OK: Alice native LEZ $ALICE_NATIVE_BEFORE -> $ALICE_NATIVE_AFTER (+3000000)"
 
-say "6. refusal checks: over-unwrap, unwrap another user's wLEZ, wrap 0, repeat create-token"
-if "$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" unwrap 2500001 --from "$ALICE"; then
+say "6. refusal checks: over-unwrap, wrap 0, unwrap 0, unwrap another user's wLEZ, unwrap to vault, repeat create-token"
+if WLEZ_AS "$ALICE_WALLET" --yes unwrap 2500001 --from "$ALICE"; then
   fail "over-unwrap was accepted"
 fi
 check_status 7000000 "$ALICE" 2500000
 
-if "$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" wrap 0 --from "$ALICE"; then
+if WLEZ_AS "$ALICE_WALLET" --yes wrap 0 --from "$ALICE"; then
   fail "wrap 0 was accepted"
 fi
 check_status 7000000 "$ALICE" 2500000
 
-# Attempt to unwrap Alice's wLEZ while signing only with Bob (submitter must honor WLEZ_SIGNER_OVERRIDE or omit Alice's signature).
-if WLEZ_FORCE_SIGNER="$BOB" "$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" unwrap 1000 --from "$ALICE" --to "$BOB"; then
-  fail "unauthorized unwrap of Alice's wLEZ was accepted"
+if WLEZ_AS "$ALICE_WALLET" --yes unwrap 0 --from "$ALICE"; then
+  fail "unwrap 0 was accepted"
 fi
 check_status 7000000 "$ALICE" 2500000
 
-if "$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" create-token --token-program "$TOKEN_PROG" --name wLEZ2; then
+# Bob's wallet refuses locally because Alice's signing key is not in Bob's wallet.
+if WLEZ_AS "$BOB_WALLET" --yes unwrap 1000 --from "$ALICE" --to "$BOB"; then
+  fail "Bob unwrapped Alice's wLEZ without Alice's key"
+fi
+check_status 7000000 "$ALICE" 2500000
+
+# Bob signs as Bob (--as-account) and submits on-chain; program/runtime must refuse.
+if WLEZ_AS "$BOB_WALLET" --yes unwrap 1000 --from "$ALICE" --to "$BOB" --as-account "$BOB"; then
+  fail "unauthorized on-chain unwrap of Alice's wLEZ signed by Bob was accepted"
+fi
+check_status 7000000 "$ALICE" 2500000
+
+if WLEZ_AS "$ALICE_WALLET" --yes unwrap 1000 --from "$ALICE" --to "$VAULT_PDA"; then
+  fail "unwrap to vault_pda was accepted"
+fi
+check_status 7000000 "$ALICE" 2500000
+
+if WLEZ_AS "$DEPLOYER" --yes create-token --name wLEZ2; then
   fail "second create-token was accepted"
 fi
 check_status 7000000
 
 say "7. unwind to 0 and re-verify invariant"
-"$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" unwrap 2500000 --from "$ALICE"
+WLEZ_AS "$ALICE_WALLET" --yes unwrap 2500000 --from "$ALICE"
 check_status 4500000 "$ALICE" 0
 
-"$WLEZ_CLI" --rpc "$RPC" --program "$WLEZ_PROG" unwrap 4500000 --from "$BOB"
+WLEZ_AS "$BOB_WALLET" --yes unwrap 4500000 --from "$BOB"
 check_status 0 "$BOB" 0
 
 echo
