@@ -28,6 +28,27 @@ pub fn rpc_call(rpc_url: &str, method: &str, params: Value) -> Result<Value, Str
     Ok(resp.get("result").cloned().unwrap_or(Value::Null))
 }
 
+/// Query `getZoneId` on a LEZ v0.4.1 sequencer, returning the 32-byte zone identifier.
+pub fn fetch_zone_id(rpc_url: &str) -> Result<[u8; 32], String> {
+    let result = rpc_call(rpc_url, "getZoneId", json!([]))?;
+    let bytes: Vec<u8> = match result {
+        Value::String(id) => hex::decode(id.trim().trim_start_matches("0x").trim_start_matches("0X"))
+            .map_err(|e| format!("getZoneId: invalid hex '{id}': {e}"))?,
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                item.as_u64()
+                    .and_then(|b| u8::try_from(b).ok())
+                    .ok_or_else(|| "getZoneId: bad byte in array".to_owned())
+            })
+            .collect::<Result<Vec<u8>, String>>()?,
+        other => return Err(format!("getZoneId: unexpected answer {other}")),
+    };
+    bytes
+        .try_into()
+        .map_err(|_| "getZoneId: expected 32-byte zone id".to_owned())
+}
+
 /// Fetches raw actor state bytes for `(account, program)` via `getAccountView`.
 pub fn fetch_actor_state(
     rpc_url: &str,
