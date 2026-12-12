@@ -1,0 +1,13 @@
+{
+  "name": "local",
+  "about": "Local standalone LEZ v0.4.1 sequencer on loopback (http://127.0.0.1:3230). Pass --program and --token-program (or point --network at a generated profile JSON) for your local deployment.",
+  "lez_version": "0.4.1",
+  "native_decimals": 0,
+  "rpc": "http://127.0.0.1:3230",
+  "channel_id": "",
+  "zone_id": "",
+  "programs": {
+    "wlez_program": "",
+    "token": ""
+  }
+}

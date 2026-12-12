@@ -1,0 +1,17 @@
+{
+  "build": "0.4.1",
+  "versions": {
+    "0.4.0": {
+      "tag": "v0.4.0",
+      "commit": "a255b42",
+      "signs_zone": false,
+      "zone_rpc": null
+    },
+    "0.4.1": {
+      "tag": "v0.4.1",
+      "commit": "3478211",
+      "signs_zone": true,
+      "zone_rpc": "getZoneId"
+    }
+  }
+}

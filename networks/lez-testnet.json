@@ -1,0 +1,17 @@
+{
+  "name": "lez-testnet",
+  "about": "The public LEZ testnet (Logos), LEZ v0.4.1: RPC, channel, and zone from https://testnet.lez.logos.co. Uses Logos's official token program FWX7CE. Fill in programs.wlez_program after deploying and initializing wLEZ.",
+  "lez_version": "0.4.1",
+  "native_decimals": 0,
+  "rpc": "https://testnet.lez.logos.co",
+  "channel_id": "0404040404040404040404040404040404040404040404040404040404040404",
+  "zone_id": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
+  "programs": {
+    "wlez_program": "",
+    "token": "FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y"
+  },
+  "web": {
+    "rpc": "https://testnet.lez.logos.co",
+    "label": "LEZ testnet"
+  }
+}
