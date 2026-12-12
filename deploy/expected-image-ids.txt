@@ -7,5 +7,6 @@
 #
 # `deploy/deploy-testnet.sh --send` refuses to broadcast until `wlez_image_id` is pinned here
 # and matches the ELF being deployed.
-wlez_image_id =
-wlez_elf_sha256 =
+# CI run "wLEZ reproducible guest" on 6058db3: two fresh runners, identical ELFs.
+wlez_image_id = ebbf0a1c22093fb213802f6bfbd8e2165c1ecfe3367b2e229883e2f2067c8387
+wlez_elf_sha256 = 8556a3268ee82c7bc57f3518ad744c5b952d387582e8b9f8162de5289f47cda0
