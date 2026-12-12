@@ -63,19 +63,16 @@ DESIGN.md answers, each with file:line evidence from the references:
 
 ## Commands you may run
 
-- Host-side Rust only, through the laptop build wrapper (builds go to the external SSD):
-  `~/logos/laptop-build.sh cargo test --offline -p <crate>` and
-  `~/logos/laptop-build.sh cargo check --offline -p <crate>`. The RISC Zero guest can't build on
-  this laptop: leave `program/` and `methods/` compiling only where they can, and say in your
-  report what still needs the guest build (Claude runs it on another machine).
-- `git status`, `git diff`, `git add`, `git commit` in this folder.
-- `ls`, `cat`, `grep`, `head`, `tail`, `wc`.
+Only: `git status`, `git diff`, `git log`, `git add`, `git commit` in this folder, and `ls`, `cat`,
+`grep`, `head`, `tail`, `wc`, `diff`. You can't compile here: Claude builds and runs the tests on
+another machine and sends you the errors in a follow-up. So write code carefully against the
+exact APIs in `reference/` (check every type and function you use exists there with that
+signature), and list in REPORT.md anything you weren't sure of.
 
 Not allowed: network access, `ssh`, `git push`, installing anything, reading or writing outside
-this folder (except the build wrapper's own output), any wallet or key file.
+this folder, any wallet or key file.
 
 ## Finish
 
-Commit your work with clear messages. Write `neon-job/REPORT.md`: what's built, test results
-(the exact commands and their last lines), how Unwrap stays atomic, the fixed-forever
+Commit your work with clear messages. Write `neon-job/REPORT.md`: what's built, the tests you wrote and what each checks, how Unwrap stays atomic, the fixed-forever
 parameters, what still needs the guest build and the local-chain e2e, and known limits. Then stop.
