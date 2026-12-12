@@ -20,7 +20,9 @@ See [neon-job/DESIGN.md](neon-job/DESIGN.md) for the full actor-model design rev
 | `core/` (`wlez-core`) | Instructions, state, PDA derivations, validation rules, events, and unit tests |
 | `program/` (`wlez-program`) | Guest handler (`wlez_program::handle`) plus multi-program `WholeExecution` tests |
 | `methods/` (`wlez-methods`) | RISC Zero guest builds (`wlez_guest` and `token_guest`) |
-| `cli/` (`wlez-cli`) | `wlez` CLI (`create-token`, `wrap`, `unwrap`, `status`, `pdas`) |
+| `cli/` (`wlez-cli`) | `wlez` CLI with real LEZ v0.4.1 `WalletCore` signing/sending (`create-token`, `wrap`, `unwrap`, `status`, `pdas`, `image-id`, `wallet`) |
+| `networks/` | Network profiles (`lez-testnet.json`, `local.json`, `lez-versions.json`); CLI reads program IDs and zone pins from profiles, never hard-coded |
+| `deploy/` | Resumable testnet deploy script (`deploy-testnet.sh`), image-ID pin file (`expected-image-ids.txt`), and stdlib helper (`lib.py`) |
 | `e2e/` (`wlez-e2e`) | Full-guest `lee::V03State` tests, `wlez-local-chain`, and `e2e/wlez-e2e.sh` |
 | `vendor/lez-programs-token/` | Vendored LEZ v0.4.1 fungible token program (`token_core` + `token_program`) |
 | `tools/lez-test-key.sh` | Run-time fetcher for LEZ's published local-test genesis key (local chains only) |
@@ -28,8 +30,11 @@ See [neon-job/DESIGN.md](neon-job/DESIGN.md) for the full actor-model design rev
 ## Building and testing
 
 ```bash
-# Fast host unit tests (core validation + full multi-actor LEZ WholeExecution engine + CLI)
+# Fast host unit tests (core validation + multi-actor WholeExecution + CLI args/profiles/dry-run)
 cargo test -p wlez-core -p wlez-program -p wlez-cli
+
+# Deploy helper self-test (offline, Python stdlib only)
+python3 deploy/lib.py self-test
 
 # Build the CLI
 cargo build --release -p wlez-cli
@@ -40,84 +45,108 @@ cargo build --release -p wlez-methods
 # Run full compiled RISC-V guest integration tests on lee::V03State (dev mode)
 RISC0_DEV_MODE=1 cargo test -p wlez-e2e --features guests
 
-# Run the standalone LEZ v0.4.1 sequencer end-to-end script
-bash e2e/wlez-e2e.sh
+# Build the in-process standalone local sequencer and run the full CLI e2e test
+cargo build --release -p wlez-e2e --features chain --bin wlez-local-chain
+CHAIN_BIN=target/release/wlez-local-chain \
+SEQ_CONFIG=<LEZ-v0.4.1>/lez/sequencer/service/networks/local.json \
+WLEZ_CLI=target/release/wlez \
+WLEZ_ELF=<path/to/wlez_guest.bin> \
+TOKEN_ELF=<path/to/token_guest.bin> \
+WORK=/tmp/wlez-e2e \
+  bash e2e/wlez-e2e.sh
 ```
 
 ## Using the `wlez` CLI
 
-Set `WLEZ_RPC` and `WLEZ_PROGRAM` (or pass `--rpc` and `--program`):
+`wlez` signs and broadcasts transactions directly through the user's LEZ v0.4.1 wallet (`WalletCore`), with zone-bound signing (`verify_zone` against `getZoneId`), live dry-run fee estimation, and block-inclusion polling.
+
+Program IDs and sequencer settings come from network profiles (`--network testnet`, `--network local`, or `--network <path/to/profile.json>`), with optional overrides (`--rpc`, `--program`, `--zone-id`, `--gas-limit`). Point at your LEZ v0.4.1 wallet with `--wallet-home <dir>` (or `LEE_WALLET_HOME_DIR`); encrypted wallets read `LEE_WALLET_PASSWORD` (or prompt interactively) and never print keys, seeds, or passwords.
+
+Every write command (`create-token`, `wrap`, `unwrap`) supports:
+- **`--dry-run`**: shows the exact transaction to be signed (accounts, signers, amounts, Borsh instruction, and live fee estimate when `--wallet-home` + RPC are provided) and sends nothing.
+- **`--yes` (`-y`)**: signs, broadcasts, waits for block inclusion, checks the tx did not revert, and prints the tx hash, block, vault/supply invariant, and updated balances.
+- Without `--dry-run` or `--yes`: simulates first, prints the exact preview, and asks for a typed `yes` on an interactive terminal (refusing to broadcast non-interactively).
 
 ```bash
 # Print deterministic PDAs (settings, vault, definition, burn_holding)
-wlez --program <WLEZ_PROGRAM_ID> pdas
+wlez --network testnet pdas
 
 # Read on-chain status, vault balance, total supply, and invariant check
-wlez --rpc https://testnet.lez.logos.co --program <WLEZ_PROGRAM_ID> status
-wlez --rpc https://testnet.lez.logos.co --program <WLEZ_PROGRAM_ID> status --account <ACCOUNT_ID> --json
+wlez --network testnet status
+wlez --network testnet status --account <ACCOUNT_ID> --json
 
-# One-time token creation (must be signed by the wLEZ program header key)
-wlez --rpc <RPC> --program <WLEZ_PROGRAM_ID> create-token \
-  --token-program FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y \
-  --name wLEZ
+# Dry run wrapping 1,000,000 native LEZ (shows accounts, amounts, fee estimate; sends nothing)
+wlez --network testnet --wallet-home <WALLET_DIR> --dry-run wrap 1000000 --from <ACCOUNT_ID>
 
 # Wrap 1,000,000 native LEZ into wLEZ on your own account
-wlez --rpc <RPC> --program <WLEZ_PROGRAM_ID> wrap 1000000 --from <ACCOUNT_ID>
+wlez --network testnet --wallet-home <WALLET_DIR> --yes wrap 1000000 --from <ACCOUNT_ID>
 
 # Wrap into a separate holding account (e.g. if your main account already holds JEF)
-wlez --rpc <RPC> --program <WLEZ_PROGRAM_ID> wrap 1000000 \
+wlez --network testnet --wallet-home <WALLET_DIR> --yes wrap 1000000 \
   --from <LEZ_ACCOUNT_ID> --holding <WLEZ_HOLDING_ID> --init-holding
 
 # Unwrap 500,000 wLEZ back to native LEZ (defaults --to to --from)
-wlez --rpc <RPC> --program <WLEZ_PROGRAM_ID> unwrap 500000 --from <WLEZ_HOLDING_ID>
-wlez --rpc <RPC> --program <WLEZ_PROGRAM_ID> unwrap 500000 --from <WLEZ_HOLDING_ID> --to <RECIPIENT_ID>
-```
+wlez --network testnet --wallet-home <WALLET_DIR> --yes unwrap 500000 --from <WLEZ_HOLDING_ID>
+wlez --network testnet --wallet-home <WALLET_DIR> --yes unwrap 500000 --from <WLEZ_HOLDING_ID> --to <RECIPIENT_ID>
 
-Use `--dry-run` (optionally with `--json`) to inspect the exact root actor, declared `(account_id, program_account_id)` actor list, signer flags, and Borsh-encoded `Instruction` hex without submitting. Pass `--submit-cmd <cmd>` (or set `WLEZ_SUBMIT_CMD`) to submit JSON transaction plans through a LEZ v0.4.1 wallet wrapper.
+# Compute RISC Zero image ID and 96 KiB segment count offline
+wlez image-id <path/to/wlez_guest.bin>
+
+# Pass through to the embedded LEZ v0.4.1 wallet CLI
+wlez --network testnet --wallet-home <WALLET_DIR> wallet account list
+```
 
 ## Deploying to the LEZ v0.4.1 testnet
 
-Official LEZ v0.4.1 testnet endpoints (from `networks/lez-testnet.json`):
+Official LEZ v0.4.1 testnet settings live in [networks/lez-testnet.json](networks/lez-testnet.json):
 - **RPC:** `https://testnet.lez.logos.co`
+- **Channel ID:** `0404040404040404040404040404040404040404040404040404040404040404`
+- **Zone ID:** `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`
 - **Official Token Program:** `FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y`
+- **`programs.wlez_program`:** empty until deployed and initialized.
 
 ### Steps
 
-1. **Build the reproducible guest ELF:**
+1. **Build the reproducible guest ELF and pin its image ID:**
    ```bash
    RISC0_USE_DOCKER=1 cargo build --release -p wlez-methods
+   wlez image-id <path/to/wlez_guest.bin>
+   shasum -a 256 <path/to/wlez_guest.bin>
    ```
-   Locate `wlez_guest.bin` under `target/riscv-guest/` and verify its SHA-256 and image ID.
-2. **Create a fresh program header account and segment accounts** in your deployer wallet (one segment per 96 KiB of ELF).
-3. **Deploy through the program loader:**
+   Record `wlez_image_id` and `wlez_elf_sha256` in `deploy/expected-image-ids.txt`. `deploy/deploy-testnet.sh --send` refuses to broadcast unless the ELF matches this file.
+2. **Prepare the deployer wallet** (a mode-700 directory with its password in a mode-600 file, never printed) and fund its payer account on testnet.
+3. **Dry run first (default — sends nothing and creates no accounts):**
+   Two settings are fixed forever and have **no default**: `IMMUTABLE=0|1` and `TOKEN_NAME=...`. The script refuses to run without both.
    ```bash
-   wallet program-loader deploy \
-     --elf <path/to/wlez_guest.bin> \
-     --header Public/<WLEZ_PROGRAM_ID> \
-     --segments Public/<SEG1> ... \
-     --payer Public/<PAYER_ID> \
-     --immutable
+   IMMUTABLE=1 TOKEN_NAME=wLEZ \
+   PAYER=<PAYER_ACCOUNT_ID> \
+   WLEZ_CLI=target/release/wlez \
+   WLEZ_ELF=<path/to/wlez_guest.bin> \
+   LEE_WALLET_HOME_DIR=<DEPLOYER_WALLET_DIR> \
+   LEE_WALLET_PASSWORD_FILE=<MODE_600_PASSWORD_FILE> \
+     bash deploy/deploy-testnet.sh
    ```
-   *(Omit `--immutable` only if you intentionally want an updatable staging deployment on testnet; a trustless deployment MUST pass `--immutable` so the program header can never be upgraded.)*
-4. **Fund the program header account** with enough native LEZ to pay the transaction fee for the one-time `CreateToken` transaction (e.g. `1_000_000` base units):
+4. **Broadcast with `--send`:**
+   Pass `--send` with the same environment. The script verifies the chain's channel, zone, and LEZ version (`0.4.1`), checks the image gate, prints back all fixed-forever parameters, and requires a typed `yes` before broadcasting. It is resumable across `accounts`, `deploy-wlez`, `create-token`, and `verify`:
    ```bash
-   wallet auth-transfer send --from Public/<PAYER_ID> --to Public/<WLEZ_PROGRAM_ID> --amount 1000000
+   IMMUTABLE=1 TOKEN_NAME=wLEZ \
+   PAYER=<PAYER_ACCOUNT_ID> \
+   WLEZ_CLI=target/release/wlez \
+   WLEZ_ELF=<path/to/wlez_guest.bin> \
+   LEE_WALLET_HOME_DIR=<DEPLOYER_WALLET_DIR> \
+   LEE_WALLET_PASSWORD_FILE=<MODE_600_PASSWORD_FILE> \
+     bash deploy/deploy-testnet.sh --send
    ```
-5. **Run `CreateToken` once** (signed by `<WLEZ_PROGRAM_ID>`):
+5. **Publish the deployed program ID:**
+   `deploy/deploy-testnet.sh` writes `deploy/state/deployed-ids.env` and `deploy/state/lez-testnet.json` (public IDs only). Copy `programs.wlez_program` into `networks/lez-testnet.json` and verify read-back:
    ```bash
-   wlez --rpc https://testnet.lez.logos.co --program <WLEZ_PROGRAM_ID> create-token \
-     --token-program FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y \
-     --name wLEZ
-   ```
-6. **Verify on-chain read-back:**
-   ```bash
-   wlez --rpc https://testnet.lez.logos.co --program <WLEZ_PROGRAM_ID> status
+   wlez --network testnet status
    ```
    Confirm `status: initialized`, `token_program: FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y`, `mint_authority == definition_pda`, `vault_native_lez: 0`, `wlez_supply: 0`, and `invariant: OK`.
 
 ### Fixed-forever parameters
 
-Once deployed with `--immutable` and initialized via `CreateToken`, **every parameter below is fixed forever** (no admin key exists in state, and no update/rename/authority-rotation instruction exists):
+Once deployed with `IMMUTABLE=1` (`--immutable`) and initialized via `CreateToken`, **every parameter below is fixed forever** (no admin key exists in state, and no update/rename/authority-rotation instruction exists):
 
 | Parameter | Where it is fixed | Notes |
 |---|---|---|
@@ -132,10 +161,9 @@ Once deployed with `--immutable` and initialized via `CreateToken`, **every para
 ## Known limits
 
 - **One token per account on Logos's token program:** Each account ID holds at most one `TokenHolding` under a given `token_program`. Users who already hold another token (e.g. JEF) on their primary account should wrap into a dedicated holding account (`--holding <id> --init-holding`) or ATA.
-- **Public-account primary flow:** `Wrap` and `Unwrap` target public PDAs (`settings_pda`, `vault_pda`, `definition_pda`, `burn_holding_pda`). Unwrapping native LEZ to a brand-new, unadmitted public `to` account requires that `to` be admitted first (e.g. funded or opened by its initial key) before declaring `(to, NATIVE)` in `public_context`.
+- **Public-account primary flow:** `Wrap` and `Unwrap` target public PDAs (`settings_pda`, `vault_pda`, `definition_pda`, `burn_holding_pda`). Unwrapping native LEZ to a brand-new, unadmitted public `to` account requires that `to` be admitted first (e.g. funded or opened by its initial key) before declaring `(to, NATIVE)` in `public_context`. Private accounts are refused by the CLI.
 - **Unsolicited direct transfers ("donations"):** Native LEZ sent directly to `vault_pda` outside `Wrap` cannot be prevented by the protocol and sits as excess backing (`vault_lez > total_supply`) with no withdrawal path; it does **not** break or DoS `Wrap`/`Unwrap`. Similarly, `wLEZ` transferred directly to `burn_holding_pda` outside `Unwrap` is permanently stranded (still backed 1:1 in `vault_pda`) and cannot be stolen or used to DoS `Unwrap`.
-- **CLI submission bridge:** `wlez status` queries LEZ v0.4.1 JSON-RPC directly (`getAccountView`), while `create-token`, `wrap`, and `unwrap` build verified transaction plans and submit through `--submit-cmd` / `WLEZ_SUBMIT_CMD` until the `logos-execution-zone` v0.4.1 `wallet` crate submission call is wired directly on the build host.
-- **Immutability requires `--immutable`:** If deployed updatable on testnet for iteration, the program header key can still upgrade the ELF via `program-loader update` until `--immutable` is finalized.
+- **Immutability requires `IMMUTABLE=1` (`--immutable`):** If deployed with `IMMUTABLE=0` on testnet for staging, the program header key in the deployer wallet can still upgrade the ELF via `program-loader update`. A trustless deployment must use `IMMUTABLE=1`.
 
 ## License
 
