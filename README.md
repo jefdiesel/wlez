@@ -4,6 +4,25 @@
 
 Because Logos's AMM pairs two tokens of the token program (and cannot hold native LEZ directly), `wLEZ` lets pools such as **JEF/wLEZ** run on Logos's AMM unchanged.
 
+## Live on the LEZ v0.4.1 testnet
+
+Deployed 2026-12-12 as an **immutable** program: no upgrade key, no admin, no fees. Wrap and unwrap both work live; `wlez --network testnet status` shows `initialized` and `invariant: OK` (vault LEZ = wLEZ supply).
+
+| | |
+|---|---|
+| wLEZ program (header) | `H3r2yznjxYYt37tESXCtXUF1PG5DNDoVPUDiyE9Uzjsd` |
+| wLEZ token (definition) | `Bd8TwAkxWSjVS28vHhcDUQa4S4WjhAiuzHF95ES3L8PN` |
+| Vault (holds the native LEZ) | `H8M7cUoLumUcdyYBcSRSydLWMfecdN2kTes1vzhXKqAX` |
+| Settings | `DCwGkYGFkZffoaXh1AqhWCfeFdk5jTvBHaPspdPmncYK` |
+| Burn holding | `ChQ1zeDnrihn3rZ5Vh6jutmQZbSofQmJaYwzPc7dinT1` |
+| Token program (Logos's) | `FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y` |
+| Image id | `ebbf0a1c22093fb213802f6bfbd8e2165c1ecfe3367b2e229883e2f2067c8387` (reproducible build, checked by CI on two runners) |
+| LNS name | `wlez` (its `token` entry holds the definition id above) |
+
+Example live unwrap: tx `cb924e98c1211f8b31234879942dbc40e2dc11a971cfec4cc8070f0605191ea0`, block 20630.
+
+`3qy6Eppop4j6dxPHt1vGWjLBgc9SfTFxWpYsaZZJXJ4R` is an accidental second copy of the same program from the deploy. It was never initialized and has no token: ignore it.
+
 ## How it works
 
 - **`CreateToken` (write-once):** Called once by the deployed program header account. Creates the `wLEZ` token definition (`total_supply = 0`, `mint_authority = Some(definition_pda)`), initializes the program-owned `burn_holding_pda`, admits `vault_pda`, and writes the immutable `Settings` PDA. After this single call, no account — including the deployer — has admin privileges.
@@ -103,7 +122,7 @@ Official LEZ v0.4.1 testnet settings live in [networks/lez-testnet.json](network
 - **Channel ID:** `0404040404040404040404040404040404040404040404040404040404040404`
 - **Zone ID:** `52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb`
 - **Official Token Program:** `FWX7CEBW3fkYDYgrJUVvuhDgEP1XEk7QmnVkAjAbaK2Y`
-- **`programs.wlez_program`:** empty until deployed and initialized.
+- **`programs.wlez_program`:** `H3r2yznjxYYt37tESXCtXUF1PG5DNDoVPUDiyE9Uzjsd` (live, see above). The steps below are only for deploying your own copy.
 
 ### Steps
 
